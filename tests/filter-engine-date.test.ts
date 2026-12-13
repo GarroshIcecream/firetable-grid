@@ -74,4 +74,34 @@ describe("date filter operators", () => {
       rows.length,
     );
   });
+
+  test("rolling tokens resolve against the supplied day and stay unresolved in the view", () => {
+    const today = "2026-03-26";
+    expect(
+      days(applyView(rows, view(on, "today"), columns, { today })),
+    ).toEqual(["2026-03-26"]);
+    expect(
+      days(applyView(rows, view(on, "today-1"), columns, { today })),
+    ).toEqual([]);
+    expect(
+      days(applyView(rows, view(before, "today"), columns, { today })),
+    ).toEqual(["2026-01-10"]);
+    expect(
+      days(applyView(rows, view(after, "today+1"), columns, { today })),
+    ).toEqual(["2026-06-08T14:42:55.000Z"]);
+    expect(
+      days(
+        applyView(rows, view(between, "today-30|today"), columns, { today }),
+      ),
+    ).toEqual(["2026-03-26"]);
+    expect(view(on, "today-7").filter).toEqual(
+      where("firstSeen", on, "today-7"),
+    );
+    expect(applyView(rows, view(on, "tomorrow"), columns, { today })).toEqual(
+      [],
+    );
+    expect(
+      applyView(rows, view(between, "today+1|today"), columns, { today }),
+    ).toEqual([]);
+  });
 });

@@ -331,6 +331,14 @@ export type ServerGroup = {
   count: number;
 };
 
+/** Map a SQL group summary onto {@link ServerGroup}. A null key is the empty
+ *  bucket; `buildFlatItemsFromServerGroups` renders it as the em dash. */
+export function serverGroupsFromResult(
+  groups: readonly { key: string | null; count: number }[],
+): ServerGroup[] {
+  return groups.map((group) => ({ value: group.key, count: group.count }));
+}
+
 /**
  * Grouped flat items driven by the server's group list instead of the loaded
  * rows: every group renders its header (with the exact server count) in

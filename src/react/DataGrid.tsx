@@ -32,6 +32,7 @@ import {
   buildColumnLayout,
   buildColumnWindow,
   buildFlatItems,
+  buildFlatItemsFromServerGroups,
   buildRowPositionsByIndex,
   buildVirtualRenderPlan,
   CELL_ALIGNMENT_CLASS,
@@ -50,6 +51,7 @@ import {
   reachedEndOfRows,
   SELECTION_COLUMN_ID,
   SELECTION_COLUMN_WIDTH,
+  type ServerGroup,
   type SkeletonShape,
   tableGeometry,
   type VirtualRangeItem,
@@ -106,6 +108,10 @@ export interface DataGridProps<TData extends RowData> {
    *  the serializable `view` — `view.group` names the column, this says how to
    *  bucket it. */
   getGroupValue?: GroupValueFn;
+  /** Full filtered groups from the server. Server mode uses their order and
+   *  counts; loaded rows fill in underneath as pages arrive. Without it,
+   *  server mode still groups the loaded page. */
+  serverGroups?: readonly ServerGroup[];
   collapsedGroups?: ReadonlySet<string>;
   onCollapsedGroupsChange?: (collapsed: Set<string>) => void;
 
@@ -277,6 +283,7 @@ export function DataGrid<TData extends RowData>({
   getRowId,
   multiSort = true,
   getGroupValue,
+  serverGroups,
   collapsedGroups,
   onCollapsedGroupsChange,
   reorderable = false,
@@ -303,11 +310,8 @@ export function DataGrid<TData extends RowData>({
   className,
   emptyMessage = "No rows match the current filter.",
 }: DataGridProps<TData>) {
-  if (dataMode === "server") {
-    if (!view || !onViewChange)
-      throw new Error("DataGrid server mode requires view and onViewChange");
-    if (view.group !== null)
-      throw new Error("DataGrid server mode does not support grouping yet");
+  if (dataMode === "server" && (!view || !onViewChange)) {
+    throw new Error("DataGrid server mode requires view and onViewChange");
   }
   const frameRef = useRef<HTMLDivElement | null>(null);
 
@@ -461,9 +465,26 @@ export function DataGrid<TData extends RowData>({
 
   const flatItems = useMemo(() => {
     const wrapped = sorted.map((original) => ({ original }));
+    if (dataMode === "server" && groupField && serverGroups) {
+      return buildFlatItemsFromServerGroups(
+        wrapped,
+        groupField,
+        serverGroups,
+        collapsed,
+        getGroupValue,
+      );
+    }
     const dir = groupField ? groupSortDirection(sort, groupField) : "asc";
     return buildFlatItems(wrapped, groupField, dir, collapsed, getGroupValue);
-  }, [sorted, groupField, sort, collapsed, getGroupValue]);
+  }, [
+    sorted,
+    groupField,
+    sort,
+    collapsed,
+    getGroupValue,
+    dataMode,
+    serverGroups,
+  ]);
 
   const positions = useMemo(
     () => buildRowPositionsByIndex(flatItems),

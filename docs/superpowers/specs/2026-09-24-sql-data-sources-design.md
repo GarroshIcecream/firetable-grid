@@ -1,6 +1,7 @@
 # SQL data sources: plug a Postgres driver or ORM into the grid
 
-Status: design, awaiting review. Date: 2026-09-24.
+Status: design, with grouping and filtered-set aggregates now in the compiler.
+Date: 2026-09-24. Grouping and footer aggregates landed 2026-12-13.
 
 ## Goal
 
@@ -34,7 +35,6 @@ In v1:
 
 Deliberately later, on the same source interface:
 
-- Group headers with counts, footer aggregates over the filtered set.
 - Streaming CSV/XLSX from a cursor.
 - Kysely, Prisma and postgres.js adapters (a postgres.js recipe ships in the
   README; its `sql.unsafe(text, values)` fits `pgSource`'s queryable shape).

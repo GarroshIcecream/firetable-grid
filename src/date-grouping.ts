@@ -90,6 +90,172 @@ export function isYmd(value: string): boolean {
   return value.length === 10 && hasYmdPrefix(value);
 }
 
+/** A real civil day, not merely ten characters in the right shape.
+ *
+ * `2026-02-30` has a YYYY-MM-DD prefix and is still not a day. The check is
+ * the UTC round-trip `Date` already uses for request validation, so the
+ * in-memory engine and the SQL parser cannot disagree about which strings
+ * are dates. */
+export function isCalendarDay(value: string): boolean {
+  return (
+    isYmd(value) &&
+    Number.isFinite(Date.parse(value)) &&
+    new Date(value).toISOString().slice(0, 10) === value
+  );
+}
+
+/** Move a civil day by a whole number of days. Month and year boundaries,
+ *  including leap days, are the UTC calendar's problem — the inputs are
+ *  dates, not instants, so no timezone is involved. */
+export function addCalendarDays(ymd: string, days: number): string {
+  if (!isCalendarDay(ymd) || !Number.isSafeInteger(days)) {
+    throw new Error(`Cannot shift calendar day "${ymd}" by ${days}`);
+  }
+  const year = Number(ymd.slice(0, 4));
+  const month = Number(ymd.slice(5, 7));
+  const day = Number(ymd.slice(8, 10));
+  const shifted = new Date(Date.UTC(year, month - 1, day + days));
+  const y = String(shifted.getUTCFullYear()).padStart(4, "0");
+  const m = String(shifted.getUTCMonth() + 1).padStart(2, "0");
+  const d = String(shifted.getUTCDate()).padStart(2, "0");
+  return `${y}-${m}-${d}`;
+}
+
+/** The civil day `now` falls on in an IANA zone. `en-US` parts, not a
+ *  formatted string: the order of year/month/day is not stable across
+ *  locales, and the server must not use its own zone here. */
+export function todayInTimeZone(timeZone: string, now = new Date()): string {
+  const parts = new Intl.DateTimeFormat("en-US", {
+    timeZone,
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+  }).formatToParts(now);
+  const pick = (type: Intl.DateTimeFormatPartTypes) =>
+    parts.find((part) => part.type === type)?.value;
+  const year = pick("year");
+  const month = pick("month");
+  const day = pick("day");
+  if (!year || !month || !day) {
+    throw new Error(`Cannot resolve today in time zone "${timeZone}"`);
+  }
+  return `${year}-${month}-${day}`;
+}
+
+const RELATIVE_DAY = /^today(?:([+-])(0|[1-9]\d*))?$/;
+/** How far a rolling token may reach. A hundred thousand days is far past
+ *  any saved view, and it stays inside the range `Date.UTC` can shift. */
+export const MAX_FILTER_DATE_OFFSET = 100_000;
+
+/** `""` is an unfinished value (match everything). A calendar day comes back
+ *  unchanged. `today`, `today-7` and `today+1` resolve against `today`.
+ *  Anything else is `null` — a stored token that matches nothing, which is
+ *  not the same as a blank input. */
+export function resolveFilterDate(value: string, today: string): string | null {
+  if (value === "") return "";
+  if (isCalendarDay(value)) return value;
+  const match = RELATIVE_DAY.exec(value);
+  if (!match || !isCalendarDay(today)) return null;
+  const magnitude = match[2] ? Number(match[2]) : 0;
+  if (magnitude > MAX_FILTER_DATE_OFFSET) return null;
+  const days = match[1] === "-" ? -magnitude : magnitude;
+  return addCalendarDays(today, days);
+}
+
+/** True for a calendar day or a rolling token `resolveFilterDate` accepts.
+ *  An empty string is neither: callers treat that as "not filled in". */
+export function isFilterDateToken(value: string): boolean {
+  if (isCalendarDay(value)) return true;
+  const match = RELATIVE_DAY.exec(value);
+  if (!match) return false;
+  const magnitude = match[2] ? Number(match[2]) : 0;
+  return magnitude <= MAX_FILTER_DATE_OFFSET;
+}
+
+export interface RelativeBucketBounds {
+  today: string;
+  yesterday: string;
+  /** Monday of the week that contains `today`. */
+  weekStart: string;
+  monthStart: string;
+  /** First day of the following month. Exclusive upper bound. */
+  nextMonth: string;
+}
+
+/** The same cuts `relativeBucket` makes, as civil days, so SQL can compare
+ *  them without reimplementing the calendar. Boundaries are computed here
+ *  once; a dialect only has to ask whether a column is inside them. */
+export function relativeBucketBounds(today: string): RelativeBucketBounds {
+  if (!isCalendarDay(today)) {
+    throw new Error(`today must be YYYY-MM-DD, received "${today}"`);
+  }
+  const weekday = ymdToLocalDate(today)?.getDay() ?? 0;
+  const year = Number(today.slice(0, 4));
+  const month = Number(today.slice(5, 7));
+  const next = new Date(Date.UTC(year, month, 1));
+  return {
+    today,
+    yesterday: addCalendarDays(today, -1),
+    weekStart: addCalendarDays(today, -((weekday + 6) % 7)),
+    monthStart: `${today.slice(0, 7)}-01`,
+    nextMonth: `${next.getUTCFullYear()}-${String(next.getUTCMonth() + 1).padStart(2, "0")}-01`,
+  };
+}
+
+function zoneParts(instant: Date, timeZone: string) {
+  const parts = new Intl.DateTimeFormat("en-US", {
+    timeZone,
+    hourCycle: "h23",
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+    hour: "2-digit",
+    minute: "2-digit",
+    second: "2-digit",
+  }).formatToParts(instant);
+  const pick = (type: Intl.DateTimeFormatPartTypes) =>
+    parts.find((part) => part.type === type)?.value ?? "";
+  let hour = Number(pick("hour"));
+  // A few ICU builds report midnight as hour 24 on the previous civil day.
+  if (hour === 24) hour = 0;
+  return {
+    ymd: `${pick("year")}-${pick("month")}-${pick("day")}`,
+    hour,
+    minute: Number(pick("minute")),
+    second: Number(pick("second")),
+  };
+}
+
+/** UTC instant of civil midnight in `timeZone`. Two corrections, because a
+ *  single one uses the offset at UTC midnight, and a DST transition between
+ *  that guess and the real midnight would leave the result an hour off. */
+export function zonedMidnight(ymd: string, timeZone: string): Date {
+  if (!isCalendarDay(ymd)) {
+    throw new Error(`Expected a calendar day, received "${ymd}"`);
+  }
+  let utc = Date.parse(`${ymd}T00:00:00.000Z`);
+  for (let pass = 0; pass < 2; pass++) {
+    const shown = zoneParts(new Date(utc), timeZone);
+    const shownUtc = Date.parse(
+      `${shown.ymd}T${String(shown.hour).padStart(2, "0")}:${String(shown.minute).padStart(2, "0")}:${String(shown.second).padStart(2, "0")}.000Z`,
+    );
+    utc -= shownUtc - Date.parse(`${ymd}T00:00:00.000Z`);
+  }
+  return new Date(utc);
+}
+
+/** Half-open UTC interval `[start, end)` of one civil day. Filters bind these
+ *  instants so the column itself is compared, not wrapped in a cast. */
+export function zonedDayInterval(
+  ymd: string,
+  timeZone: string,
+): { start: string; end: string } {
+  return {
+    start: zonedMidnight(ymd, timeZone).toISOString(),
+    end: zonedMidnight(addCalendarDays(ymd, 1), timeZone).toISOString(),
+  };
+}
+
 // Bucket index (0 = most recent) for relative grouping, computed in local time
 // against `now`. Used as the sort key so buckets order by recency, not
 // alphabetically by label.
@@ -191,8 +357,10 @@ function relativeBucket(ymd: string, now: Date): number {
  *  does not call `String(bucket)` for one of five known answers. */
 const RELATIVE_SORT_KEYS = ["0", "1", "2", "3", "4"] as const;
 
-/** Sorts after every real day, so undated rows group last. */
-const NONE_SORT_KEY = "\uffff";
+/** Sorts after every real day, so undated rows group last under the default
+ *  ascending order. The SQL date grouper emits this same key for a null, so a
+ *  server header and `dateGroupValue` name one bucket. */
+export const NONE_SORT_KEY = "\uffff";
 
 function relativeLabel(labels: RelativeLabels, bucket: number): string {
   switch (bucket) {

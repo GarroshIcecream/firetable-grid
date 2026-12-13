@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test";
 import { emptyGridView, where } from "../src";
+import { zonedDayInterval } from "../src/date-grouping";
 import {
   type SnowflakeConnection,
   type SnowflakeExecuteOptions,
@@ -51,8 +52,11 @@ test("dialect uses explicit timezone conversion and array membership with bound 
     sqlColumns,
     { dialect: "snowflake", rowKey: "id", timeZone: "Europe/Prague" },
   ).where.toQuery("snowflake");
-  expect(dates.text).toContain('TO_DATE(CONVERT_TIMEZONE(?, grid."instant"))');
-  expect(dates.values).toContain("Europe/Prague");
+  const interval = zonedDayInterval("2026-09-25", "Europe/Prague");
+  expect(dates.text).not.toContain("CONVERT_TIMEZONE");
+  expect(dates.text).toContain('grid."instant" >= CAST(? AS TIMESTAMP_TZ)');
+  expect(dates.text).toContain('grid."instant" < CAST(? AS TIMESTAMP_TZ)');
+  expect(dates.values).toEqual([interval.start, interval.end]);
   const arrays = compileGridQuery(
     { ...emptyGridView(), filter: where("tags", "is not", "RED, blue") },
     sqlColumns,
@@ -63,18 +67,18 @@ test("dialect uses explicit timezone conversion and array membership with bound 
   expect(arrays.values.slice(-2)).toEqual(["red", "blue"]);
 });
 
-test("abort cancels its statement once and ignores late completion", async () => {
+test("abort cancels each in-flight statement once and ignores late completion", async () => {
   let cancels = 0;
-  let pending: SnowflakeExecuteOptions | undefined;
-  const handle = {
-    cancel: () => {
-      cancels++;
-    },
-  };
+  const pending: SnowflakeExecuteOptions[] = [];
+  const handle = { cancel: () => {} };
   const connection = {
     execute(options: SnowflakeExecuteOptions) {
-      pending = options;
-      return handle;
+      pending.push(options);
+      return {
+        cancel: () => {
+          cancels++;
+        },
+      };
     },
   };
   const controller = new AbortController();
@@ -86,8 +90,10 @@ test("abort cancels its statement once and ignores late completion", async () =>
   const reason = new Error("changed search");
   controller.abort(reason);
   await expect(promise).rejects.toBe(reason);
-  pending?.complete(undefined, handle, [{ id: 1 }]);
-  expect(cancels).toBe(1);
+  expect(pending.length).toBeGreaterThan(1);
+  for (const options of pending)
+    options.complete(undefined, handle, [{ id: 1 }]);
+  expect(cancels).toBe(pending.length);
 });
 
 test("abort occurring during execute still cancels the returned handle", async () => {

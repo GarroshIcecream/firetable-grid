@@ -16,7 +16,12 @@ import type { RowData } from "@tanstack/react-table";
 import type { SchemaColumn } from "./column-schema";
 import type { FilterOp } from "./column-vocabulary";
 import { FILTER_OP } from "./column-vocabulary";
-import { toYmd } from "./date-grouping";
+import {
+  isCalendarDay,
+  resolveFilterDate,
+  todayInTimeZone,
+  toYmd,
+} from "./date-grouping";
 import type { GridView } from "./grid-view";
 
 /** Tests one column against one value. */
@@ -232,10 +237,20 @@ function compileDate<TData extends RowData>(
   read: (row: TData) => unknown,
   op: FilterOp,
   value: string,
+  today: string,
 ): RowPredicate<TData> {
+  // Resolve once per compile, not once per row. A rolling token ("today-7")
+  // and a calendar day then take the same comparison, and the day does not
+  // drift if the scan happens to cross midnight.
+  const bound = (token: string): string | null =>
+    token === "" ? "" : resolveFilterDate(token, today);
   if (op === "between") {
-    const [from, to] = value.split("|");
+    const [fromToken = "", toToken = ""] = value.split("|");
+    const from = bound(fromToken);
+    const to = bound(toToken);
+    if (from === null || to === null) return () => false;
     if (!from && !to) return ALWAYS_TRUE; // no bounds set yet → don't filter
+    if (from && to && from > to) return () => false;
     return (row) => {
       const ymd = toYmd(read(row));
       if (ymd === "") return false;
@@ -244,20 +259,22 @@ function compileDate<TData extends RowData>(
       return true;
     };
   }
-  if (!value) return ALWAYS_TRUE; // no value picked yet → don't filter
+  const resolved = bound(value);
+  if (resolved === null) return () => false;
+  if (!resolved) return ALWAYS_TRUE; // no value picked yet → don't filter
   switch (op) {
     case "on":
-      return (row) => toYmd(read(row)) === value;
+      return (row) => toYmd(read(row)) === resolved;
     case "before": {
       return (row) => {
         const ymd = toYmd(read(row));
-        return ymd !== "" && ymd < value;
+        return ymd !== "" && ymd < resolved;
       };
     }
     case "after": {
       return (row) => {
         const ymd = toYmd(read(row));
-        return ymd !== "" && ymd > value;
+        return ymd !== "" && ymd > resolved;
       };
     }
     default:
@@ -288,6 +305,7 @@ function compileSetValued<TData extends RowData>(
 function compileCondition<TData extends RowData>(
   condition: FilterCondition,
   colMap: ColumnMap<TData>,
+  today: string,
 ): RowPredicate<TData> {
   const col = colMap.get(condition.field);
   if (!col) return ALWAYS_TRUE; // unknown column → skip rather than exclude
@@ -305,7 +323,7 @@ function compileCondition<TData extends RowData>(
   if (op === "is not empty") return (row) => !isRowValueEmpty(read(row));
 
   const filterType = col.type.filterType;
-  if (filterType === "date") return compileDate(read, op, value);
+  if (filterType === "date") return compileDate(read, op, value, today);
   if (filterType === "numeric") return compileNumeric(read, col, op, value);
   if (filterType === "enum" && col.type.setValued) {
     return compileSetValued(read, op, value);
@@ -395,11 +413,31 @@ function someOf<TData>(
 function compileNode<TData extends RowData>(
   node: FilterNode,
   colMap: ColumnMap<TData>,
+  today: string,
 ): RowPredicate<TData> {
-  if (node.kind === "where") return compileCondition(node, colMap);
+  if (node.kind === "where") return compileCondition(node, colMap, today);
   if (node.of.length === 0) return ALWAYS_TRUE;
-  const children = node.of.map((child) => compileNode(child, colMap));
+  const children = node.of.map((child) => compileNode(child, colMap, today));
   return node.kind === "all" ? everyOf(children) : someOf(children);
+}
+
+export interface CompileViewOptions {
+  /** Civil day rolling tokens resolve against. Overrides `timeZone`. */
+  today?: string;
+  /** IANA zone used when `today` is omitted. The runtime's own zone otherwise. */
+  timeZone?: string;
+}
+
+function viewToday(options?: CompileViewOptions): string {
+  if (options?.today !== undefined) {
+    if (!isCalendarDay(options.today)) {
+      throw new Error(`today must be YYYY-MM-DD, received "${options.today}"`);
+    }
+    return options.today;
+  }
+  return todayInTimeZone(
+    options?.timeZone ?? Intl.DateTimeFormat().resolvedOptions().timeZone,
+  );
 }
 
 /** Escapes the characters a regex treats specially, so a query like "3.5 (new)"
@@ -459,12 +497,14 @@ function compileSearch<TData extends RowData>(
 export function compileView<TData extends RowData>(
   view: GridView,
   columns: readonly SchemaColumn<TData>[],
+  options?: CompileViewOptions,
 ): RowPredicate<TData> {
   const colMap = buildColumnMap(columns);
+  const today = viewToday(options);
   const body =
     view.filter === null
       ? (ALWAYS_TRUE as RowPredicate<TData>)
-      : compileNode(view.filter, colMap);
+      : compileNode(view.filter, colMap, today);
 
   // Search is always an AND-gate over the filter, never a term inside it: a
   // query narrows what the filter selected, whatever boolean shape it has.
@@ -478,9 +518,10 @@ export function applyView<TData extends RowData>(
   data: readonly TData[],
   view: GridView,
   columns: readonly SchemaColumn<TData>[],
+  options?: CompileViewOptions,
 ): TData[] {
   if (view.search === "" && view.filter === null) return data.slice();
-  const matches = compileView(view, columns);
+  const matches = compileView(view, columns, options);
   const out: TData[] = [];
   for (const row of data) {
     if (matches(row)) out.push(row);

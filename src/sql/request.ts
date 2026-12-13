@@ -1,5 +1,6 @@
+import { isCalendarDay, isFilterDateToken } from "../date-grouping";
 import type { FilterNode } from "../filter-engine";
-import type { SortRule } from "../grid-view";
+import type { GroupRule, SortRule } from "../grid-view";
 import { GridConfigError, GridRequestError } from "./errors";
 import type { GridPage, GridRequest, GridResult, SqlGridColumn } from "./types";
 
@@ -27,11 +28,7 @@ export function columnMap<TRow extends object>(
 }
 
 function validDay(value: string): boolean {
-  return (
-    /^\d{4}-\d{2}-\d{2}$/.test(value) &&
-    Number.isFinite(Date.parse(value)) &&
-    new Date(value).toISOString().slice(0, 10) === value
-  );
+  return isCalendarDay(value) || isFilterDateToken(value);
 }
 
 export function parseGridRequest<TRow extends object>(
@@ -61,11 +58,27 @@ export function parseGridRequest<TRow extends object>(
     return fail("page.offset", "Expected a non-negative safe offset");
   const view = body.view;
   const search = text(view.search, "view.search", 1000);
-  if (view.group !== null)
-    return fail(
-      "view.group",
-      "Server grouping is not supported yet; set group to null",
-    );
+  let group: GroupRule | null = null;
+  if (view.group !== null) {
+    if (!record(view.group))
+      return fail("view.group", "Expected a group object");
+    const field = text(view.group.field, "view.group.field");
+    const grouped = map.get(field);
+    if (!grouped?.groupable)
+      return fail(
+        "view.group.field",
+        `Unknown or ungroupable field "${field}"`,
+      );
+    const mode = view.group.mode ?? "exact";
+    if (mode !== "exact" && mode !== "relative")
+      return fail("view.group.mode", "Expected exact or relative");
+    if (mode === "relative" && grouped.type.filterType !== "date")
+      return fail(
+        "view.group.mode",
+        "Relative grouping is only defined for date columns",
+      );
+    group = mode === "relative" ? { field, mode } : { field };
+  }
   let nodes = 0;
   const parseNode = (
     node: unknown,
@@ -115,6 +128,8 @@ export function parseGridRequest<TRow extends object>(
           bounds.length === 2 &&
           bounds[0] &&
           bounds[1] &&
+          isCalendarDay(bounds[0]) &&
+          isCalendarDay(bounds[1]) &&
           bounds[0] > bounds[1]
         )
           return fail(`${path}.value`, "Date range starts after it ends");
@@ -142,7 +157,7 @@ export function parseGridRequest<TRow extends object>(
     return { field, dir: rule.dir };
   });
   return {
-    view: { search, filter, sort, group: null },
+    view: { search, filter, sort, group },
     page: { limit, offset },
   };
 }
