@@ -63,10 +63,50 @@ test("rejects invalid page boundaries, operators, hidden capabilities and unknow
   ).toThrow(GridRequestError);
   expect(() =>
     parseGridRequest(
-      { ...request(), view: { ...emptyGridView(), group: { field: "name" } } },
+      { ...request(), view: { ...emptyGridView(), group: { field: "price" } } },
       columns,
     ),
   ).toThrow(GridRequestError);
+  expect(() =>
+    parseGridRequest(
+      {
+        ...request(),
+        view: {
+          ...emptyGridView(),
+          group: { field: "name", mode: "relative" },
+        },
+      },
+      columns,
+    ),
+  ).toThrow(GridRequestError);
+  expect(() =>
+    parseGridRequest(request(where("day", "on", "today+100001")), columns),
+  ).toThrow(GridRequestError);
+});
+
+test("accepts grouping a groupable column and keeps a rolling date unresolved", () => {
+  expect(
+    parseGridRequest(
+      { ...request(), view: { ...emptyGridView(), group: { field: "name" } } },
+      columns,
+    ).view.group,
+  ).toEqual({ field: "name" });
+  expect(
+    parseGridRequest(
+      {
+        ...request(),
+        view: {
+          ...emptyGridView(),
+          group: { field: "day", mode: "relative" },
+        },
+      },
+      columns,
+    ).view.group,
+  ).toEqual({ field: "day", mode: "relative" });
+  expect(
+    parseGridRequest(request(where("day", "between", "today-7|today")), columns)
+      .view.filter,
+  ).toEqual(where("day", "between", "today-7|today"));
 });
 
 test("bounded validation handles deep, broad, cyclic and malformed trees", () => {

@@ -51,18 +51,34 @@ test("client mode continues to filter and sort", () => {
   ).not.toContain("row-z");
 });
 
-test("server mode requires controlled state and rejects grouping", () => {
+test("server mode requires controlled state", () => {
   expect(() => render({ dataMode: "server" })).toThrow("view");
   expect(() => render({ dataMode: "server", view: emptyGridView() })).toThrow(
     "onViewChange",
   );
-  expect(() =>
-    render({
-      dataMode: "server",
-      view: { ...emptyGridView(), group: { field: "price" } },
-      onViewChange: () => {},
-    }),
-  ).toThrow("group");
+});
+
+test("server mode groups the loaded page and prefers full server counts", () => {
+  const view = { ...emptyGridView(), group: { field: "price" as const } };
+  const page = render({
+    dataMode: "server",
+    view,
+    onViewChange: () => {},
+  });
+  expect(page).toContain("ftg-group-count");
+  expect(page).toContain(">1<");
+  const counted = render({
+    dataMode: "server",
+    view,
+    onViewChange: () => {},
+    serverGroups: [
+      { value: "10", count: 80 },
+      { value: "20", count: 70 },
+    ],
+  });
+  expect(counted).toContain(">80<");
+  expect(counted).toContain(">70<");
+  expect(counted.indexOf(">80<")).toBeLessThan(counted.indexOf(">70<"));
 });
 
 test("server mode never presents a loaded page sum as the full result", () => {

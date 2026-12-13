@@ -1,3 +1,4 @@
+import { zonedDayInterval } from "../date-grouping";
 import { decimal } from "./decimal";
 import { GridConfigError, GridRequestError } from "./errors";
 import { joinSql, type SqlFragment, sql, syntax } from "./fragment";
@@ -37,16 +38,78 @@ export function sqlDialect(name: SqlDialect) {
       }
       return sql`CAST(${parsed.value} AS NUMBER(38, ${syntax(String(parsed.scale))}))`;
     },
-    day(x: SqlFragment, type: SqlColumnType | undefined, timeZone: string) {
-      if (type === "date" || type === "timestamp")
-        return sql`CAST(${x} AS DATE)`;
-      if (type === "timestamptz")
+    /** Inclusive start of a civil day. The cast sits on the bound, never the column. */
+    dayStart(type: SqlColumnType | undefined, ymd: string, timeZone: string) {
+      if (type === "date")
         return name === "postgres"
-          ? sql`CAST((${x} AT TIME ZONE ${timeZone}) AS DATE)`
-          : sql`TO_DATE(CONVERT_TIMEZONE(${timeZone}, ${x}))`;
+          ? sql`CAST(${ymd} AS date)`
+          : sql`TO_DATE(${ymd})`;
+      if (type === "timestamp")
+        return name === "postgres"
+          ? sql`CAST(${ymd} AS timestamp)`
+          : sql`TO_TIMESTAMP_NTZ(${ymd})`;
+      if (type === "timestamptz") {
+        const start = zonedDayInterval(ymd, timeZone).start;
+        return name === "postgres"
+          ? sql`CAST(${start} AS timestamptz)`
+          : sql`CAST(${start} AS TIMESTAMP_TZ)`;
+      }
       throw new GridConfigError(
         "Date filtering requires sqlType: 'date', 'timestamp' or 'timestamptz'",
       );
+    },
+    /** Exclusive end: the start of the next civil day. */
+    dayEnd(type: SqlColumnType | undefined, ymd: string, timeZone: string) {
+      if (type === "date")
+        return name === "postgres"
+          ? sql`CAST(${ymd} AS date) + 1`
+          : sql`DATEADD(day, 1, TO_DATE(${ymd}))`;
+      if (type === "timestamp")
+        return name === "postgres"
+          ? sql`CAST(${ymd} AS timestamp) + interval '1 day'`
+          : sql`DATEADD(day, 1, TO_TIMESTAMP_NTZ(${ymd}))`;
+      if (type === "timestamptz") {
+        const end = zonedDayInterval(ymd, timeZone).end;
+        return name === "postgres"
+          ? sql`CAST(${end} AS timestamptz)`
+          : sql`CAST(${end} AS TIMESTAMP_TZ)`;
+      }
+      throw new GridConfigError(
+        "Date filtering requires sqlType: 'date', 'timestamp' or 'timestamptz'",
+      );
+    },
+    /** The column's civil day. Grouping has to read the column; filters must not. */
+    civilDay(
+      x: SqlFragment,
+      type: SqlColumnType | undefined,
+      timeZone: string,
+    ) {
+      if (type === "date") return x;
+      if (type === "timestamp")
+        return name === "postgres"
+          ? sql`CAST(${x} AS date)`
+          : sql`TO_DATE(${x})`;
+      if (type === "timestamptz")
+        return name === "postgres"
+          ? sql`CAST((${x} AT TIME ZONE ${timeZone}) AS date)`
+          : sql`TO_DATE(CONVERT_TIMEZONE(${timeZone}, ${x}))`;
+      throw new GridConfigError(
+        "Date grouping requires sqlType: 'date', 'timestamp' or 'timestamptz'",
+      );
+    },
+    castDate(ymd: string) {
+      return name === "postgres"
+        ? sql`CAST(${ymd} AS date)`
+        : sql`TO_DATE(${ymd})`;
+    },
+    /** Stable YYYY-MM-DD text, so a group key does not depend on the session. */
+    dayKey(day: SqlFragment) {
+      return name === "postgres"
+        ? sql`to_char(${day}, 'YYYY-MM-DD')`
+        : sql`TO_VARCHAR(${day}, 'YYYY-MM-DD')`;
+    },
+    lower(x: SqlFragment) {
+      return name === "postgres" ? sql`lower(${x})` : sql`LOWER(${x})`;
     },
     overlaps(
       x: SqlFragment,

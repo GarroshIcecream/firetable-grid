@@ -4,7 +4,7 @@ import { compileGridFragments } from "./sql/compiler";
 import { GridConfigError } from "./sql/errors";
 import { reference, type SqlFragment } from "./sql/fragment";
 import { parseGridRequest } from "./sql/request";
-import type { SqlGridColumn } from "./sql/types";
+import type { GridAggregateMetric, SqlGridColumn } from "./sql/types";
 
 export type DrizzleGridExpression = AnyPgColumn | SQL;
 
@@ -14,6 +14,10 @@ export interface CompileDrizzleOptions {
   /** Unique, non-null expression for each result row, including after joins. */
   rowKey: DrizzleGridExpression;
   timeZone?: string;
+  /** Civil day rolling tokens and relative groups resolve against. */
+  today?: string;
+  /** Footer metrics. Compose the returned expressions into your own SELECT. */
+  aggregates?: readonly GridAggregateMetric[];
   maxLimit?: number;
 }
 
@@ -22,6 +26,10 @@ export interface DrizzleGridQuery {
   orderBy: SQL[];
   limit: number;
   offset: number;
+  /** Present when the view groups. Group by this expression once, then aggregate. */
+  groupBy?: SQL;
+  /** One expression per requested footer metric, over the filtered set. */
+  aggregates?: SQL[];
 }
 
 /** PostgreSQL only. Compose these expressions into your own Drizzle query. */
@@ -37,7 +45,12 @@ export function compileDrizzleQuery<TRow extends object>(
   const fragments = compileGridFragments(
     view,
     columns,
-    { dialect: "postgres", timeZone: options.timeZone },
+    {
+      dialect: "postgres",
+      timeZone: options.timeZone,
+      today: options.today,
+      aggregates: options.aggregates,
+    },
     {
       column: (column) => {
         if (
@@ -71,5 +84,9 @@ export function compileDrizzleQuery<TRow extends object>(
     where: convert(fragments.where),
     orderBy: fragments.orderBy.map(convert),
     ...page,
+    ...(fragments.groupKey ? { groupBy: convert(fragments.groupKey) } : {}),
+    ...(fragments.aggregates
+      ? { aggregates: fragments.aggregates.map(convert) }
+      : {}),
   };
 }

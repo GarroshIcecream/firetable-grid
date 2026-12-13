@@ -1,7 +1,7 @@
 import { afterAll, expect, test } from "bun:test";
 import { PGlite } from "@electric-sql/pglite";
 import { ColumnTypes } from "../examples/column-types";
-import { col, emptyGridView, where } from "../src";
+import { col, emptyGridView, NONE_SORT_KEY, where } from "../src";
 import { pgSource } from "../src/pg";
 import {
   compileGridQuery,
@@ -268,4 +268,144 @@ test("enum sort ranks compare numerically past ten options", async () => {
     },
   );
   expect(result.rows.map((row) => row.status)).toEqual(values);
+});
+
+test("date filters compare the column to bounds", () => {
+  const compiled = compileGridQuery(
+    { ...emptyGridView(), filter: where("day", "on", "2026-09-24") },
+    sqlColumns,
+    { dialect: "postgres", rowKey: "id" },
+  ).where.toQuery("postgres");
+  expect(compiled.text).toContain('grid."day" >= CAST($1 AS date)');
+  expect(compiled.text).toContain('grid."day" < CAST($2 AS date) + 1');
+  expect(compiled.text).not.toContain('CAST(grid."day"');
+  expect(compiled.values).toEqual(["2026-09-24", "2026-09-24"]);
+});
+
+test("a rolling date resolves at execution", async () => {
+  const result = await runGrid(
+    source,
+    {
+      view: { ...emptyGridView(), filter: where("day", "on", "today") },
+      page: { limit: 100, offset: 0 },
+    },
+    { columns: sqlColumns, today: "2026-09-24" },
+  );
+  expect(result.rows.map((row) => row.id)).toEqual([1, 5]);
+});
+
+test("grouping returns full counts and orders rows by the group key", async () => {
+  const status = await runGrid(
+    source,
+    {
+      view: { ...emptyGridView(), group: { field: "status" } },
+      page: { limit: 100, offset: 0 },
+    },
+    { columns: sqlColumns },
+  );
+  expect(status.rows.map((row) => row.id)).toEqual([1, 5, 4, 2, 3]);
+  expect(status.groups).toEqual([
+    { key: "new", count: 2 },
+    { key: "other", count: 1 },
+    { key: "used", count: 1 },
+    { key: null, count: 1 },
+  ]);
+  expect(status.groupsTruncated).toBe(false);
+  const statusDesc = await runGrid(
+    source,
+    {
+      view: {
+        ...emptyGridView(),
+        group: { field: "status" },
+        sort: [{ field: "status", dir: "desc" }],
+      },
+      page: { limit: 100, offset: 0 },
+    },
+    { columns: sqlColumns },
+  );
+  expect(statusDesc.rows.map((row) => row.id)).toEqual([3, 2, 4, 1, 5]);
+  expect(statusDesc.groups?.[0]).toEqual({ key: null, count: 1 });
+
+  const relative = await runGrid(
+    source,
+    {
+      view: {
+        ...emptyGridView(),
+        group: { field: "day", mode: "relative" },
+      },
+      page: { limit: 100, offset: 0 },
+    },
+    { columns: sqlColumns, today: "2026-09-24" },
+  );
+  expect(relative.rows.map((row) => row.id)).toEqual([1, 5, 2, 3, 4]);
+  expect(relative.groups).toEqual([
+    { key: "0", count: 2 },
+    { key: "3", count: 1 },
+    { key: NONE_SORT_KEY, count: 2 },
+  ]);
+
+  const exact = await runGrid(
+    source,
+    {
+      view: { ...emptyGridView(), group: { field: "day" } },
+      page: { limit: 100, offset: 0 },
+    },
+    { columns: sqlColumns },
+  );
+  expect(exact.groups).toEqual([
+    { key: "2026-09-24", count: 2 },
+    { key: "2026-09-25", count: 1 },
+    { key: NONE_SORT_KEY, count: 2 },
+  ]);
+});
+
+test("footer aggregates cover the filtered set and skip null and NaN", async () => {
+  const result = await runGrid(
+    source,
+    {
+      view: emptyGridView(),
+      page: { limit: 1, offset: 0 },
+    },
+    {
+      columns: sqlColumns,
+      aggregates: [
+        { field: "price", kind: "sum" },
+        { field: "price", kind: "avg" },
+        { field: "price", kind: "min" },
+        { field: "price", kind: "max" },
+        { field: "price", kind: "count" },
+      ],
+    },
+  );
+  expect(result.rows).toHaveLength(1);
+  expect(result.total).toBe(5);
+  const price = result.aggregates?.price;
+  expect(price?.sum).toBe(50);
+  expect(price?.min).toBe(10);
+  expect(price?.max).toBe(20);
+  expect(price?.count).toBe(3);
+  expect(price?.avg).toBeCloseTo(50 / 3);
+  await expect(
+    runGrid(
+      source,
+      { view: emptyGridView(), page: { limit: 1, offset: 0 } },
+      {
+        columns: sqlColumns,
+        aggregates: [
+          { field: "price", kind: "sum" },
+          { field: "price", kind: "sum" },
+        ],
+      },
+    ),
+  ).rejects.toThrow(GridConfigError);
+  await expect(
+    runGrid(
+      source,
+      { view: emptyGridView(), page: { limit: 1, offset: 0 } },
+      {
+        columns: sqlColumns,
+        aggregates: [{ field: "name", kind: "sum" }],
+      },
+    ),
+  ).rejects.toThrow(GridConfigError);
 });

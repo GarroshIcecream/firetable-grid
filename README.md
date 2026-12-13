@@ -139,7 +139,9 @@ no children matches everything, so a filter row the user has started but not
 finished narrows nothing instead of emptying the grid mid-edit.
 
 Condition values are strings: a date range packs as `"from|to"`, a multi-select
-enum comma-joins. The wire format is stable and readable, so a stored view stays
+enum comma-joins. A date may also be `today`, `today-7` or `today+1`. The token
+stays in the stored view and resolves when the view runs, against the viewer's
+day. The wire format is stable and readable, so a stored view stays
 diffable and a human can fix one by hand.
 
 `search` matches columns flagged `searchable`, and always AND-gates the filter —
@@ -716,9 +718,12 @@ Request values remain bound parameters, including expressions' own parameters.
 The application supplies a unique non-null row key, joins and tenant conditions.
 Use the same predicate for an optional count; use a transaction if the count and
 page must share a snapshot. The adapter never overwrites an existing builder's
-WHERE clause. Grouping is not supported in this initial adapter, and its paging
-values describe offset pagination. A caller can use the returned expressions in
-its own cursor strategy. MySQL/SQLite and other ORM adapters are not yet included.
+WHERE clause. When the view groups, `grid.groupBy` is the group key — render it
+once, then `GROUP BY` that alias, because rendering the fragment twice renumbers
+its parameters. Pass `aggregates` in the options and compose the returned
+expressions into a footer query over the same `where`. Paging values describe
+offset pagination. A caller can use the returned expressions in its own cursor
+strategy. MySQL/SQLite and other ORM adapters are not yet included.
 
 See [the joined and computed-column example](examples/drizzle-query.ts).
 Drizzle is an optional peer and stays out of the core and browser entry points.
@@ -856,9 +861,24 @@ To change the page-size policy, pass the same `maxLimit` to `runGrid`.
   Snowflake rejects filters exceeding 38 digits or 37 decimal places; precision
   also depends on the storage type of the queried column.
 - JavaScript `getFilterValue` cannot supply SQL filtering/search, and custom
-  `sortingFn` cannot supply SQL sorting. Expose those values in the base query
-  and pass a SQL-compatible column definition. Server grouping is rejected in
-  this version. View column-layout preferences are ignored by the server.
+  `sortingFn` cannot supply SQL sorting or grouping. Expose those values in the
+  base query and pass a SQL-compatible column definition. View column-layout
+  preferences are ignored by the server.
+- `view.group` is accepted when the column is `groupable`. Omitted mode (or
+  `"exact"`) groups by the value; a date groups by civil day `YYYY-MM-DD`.
+  `mode: "relative"` is dates only, and its keys are `"0"` today, `"1"`
+  yesterday, `"2"` this week, `"3"` this month, `"4"` older — the same keys
+  `dateGroupValue` sorts by. A missing date uses `NONE_SORT_KEY`. A null of any
+  other type comes back as `null`; `serverGroupsFromResult` turns that into the
+  em-dash bucket. The summary is capped at 500 groups (`groupsTruncated`).
+  Labels stay in the application.
+- `runGrid({ aggregates })` computes `sum`, `avg`, `min`, `max` and `count`
+  over the filtered set. Null and `NaN` are left out, using the same emptiness
+  rule as a numeric filter. Aggregates are application options, not fields of
+  the request body. Date filters compare the column to bounds, so the cast sits
+  on the constant and the column stays available to an index. Rolling tokens
+  resolve against `today`, or against the current day in `timeZone` (UTC when
+  omitted).
 
 ### Render server results
 
@@ -878,9 +898,12 @@ Pass `dataMode="server"` so the grid preserves the server's rows and ordering:
 
 Server mode requires a controlled `view` and `onViewChange`; header sorting still
 emits the next view for the application to fetch. Selection applies to loaded
-rows. Local grouping is disabled. Supply `footerValues` for full-result footers;
-missing values display as unknown instead of aggregating only the loaded page.
-The default `dataMode="client"` retains the original local behavior.
+rows. Grouping renders headers for the loaded page. Pass `serverGroups` (from
+`serverGroupsFromResult(result.groups)`) when the header counts must cover the
+filtered set rather than the page; the application supplies each group's label.
+Supply `footerValues` — or map `result.aggregates` into them — for full-result
+footers; missing values display as unknown instead of aggregating only the
+loaded page. The default `dataMode="client"` retains the original local behavior.
 
 `nextGridPage(result)` returns the next `{ limit, offset }` or `undefined`.
 With `count: false`, a short/empty page ends the sequence; a final full page
